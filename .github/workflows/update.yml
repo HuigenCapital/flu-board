@@ -2,8 +2,9 @@ name: update-flu-board
 
 on:
   schedule:
-    - cron: '0 1 * * 5'      # 每周五 09:00 北京时间（UTC 01:00）
-  workflow_dispatch:          # 也可手动触发
+    - cron: '30 16 * * 4'      # 周四 23:30 北京时间（纪要之后）
+    - cron: '30 1 * * 5'       # 周五 09:30 补跑一次，官网发晚了也没关系
+  workflow_dispatch:            # 也可手动触发
 
 permissions:
   contents: write
