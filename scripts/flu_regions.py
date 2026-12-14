@@ -23,6 +23,7 @@ UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120'
 IVDC = 'https://ivdc.chinacdc.cn/cnic/zyzx/lgzb/'
 CACHE = 'tmp/flu_pdf_cache'
 OUT = 'tmp/flu_regions.json'
+SEED = 'regions.json'          # 仓库根目录的持久副本（Actions 无关环境复用，避免每周重下20份PDF）
 
 RE_ENTRY = re.compile(r'href="([^"]+)"[^>]*>\s*(20\d{2})\s*年?\s*第\s*(\d+)\s*周')
 RE_ILI_S = re.compile(r'南方省份哨点医院报告的ILI%为([\d.]+)%.{0,40}?前一周(?:水平)?（([\d.]+)%）')
@@ -184,10 +185,13 @@ def main():
         raise SystemExit('周报列表为空')
     weeks = weeks[:1] if only_latest else weeks[:n]
     old = {}
-    if os.path.exists(OUT):
+    for src in (OUT, SEED):
+        if not os.path.exists(src):
+            continue
         try:
-            for x in json.load(io.open(OUT, encoding='utf-8'))['weeks']:
-                old[(x['y'], x['w'])] = x
+            for x in json.load(io.open(src, encoding='utf-8'))['weeks']:
+                if (x['y'], x['w']) not in old or sane(x):
+                    old[(x['y'], x['w'])] = x
         except Exception:
             pass
 
@@ -210,6 +214,7 @@ def main():
     out = {'updated': time.strftime('%Y-%m-%d %H:%M'),
            'source': '国家流感中心《流感监测周报》PDF（表1+正文）', 'weeks': got}
     io.open(OUT, 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False, indent=1))
+    io.open(SEED, 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False, indent=1))
     print('写入 %s：%d 周（失败 %d）' % (OUT, len(got), len(bad)))
     if bad:
         print('失败清单：' + '; '.join(bad))
