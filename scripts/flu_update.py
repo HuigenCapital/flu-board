@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """全国哨点医院流感/新冠阳性率看板 · 自动更新
 用法：
   python scripts/flu_update.py                  # 抓官网最新一期，更新看板数据
@@ -7,7 +7,13 @@
 数据源：中疾控《全国急性呼吸道传染病哨点监测情况》逐周页面（表1）
       + 国家流感中心《流感监测周报》PDF（可选）
 """
-import io, re, sys, json, time, urllib.request, ssl, os
+import io, re, sys, json, time, urllib.request, ssl, os, subprocess
+
+try:
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+except Exception:
+    pass
 
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120'
@@ -123,13 +129,39 @@ def pdf_facts():
     return out
 
 
+AUDIT = 'tmp/flu_audit.jsonl'
+
+
+def audit(rec):
+    """每次运行追加一条审计记录（成功/拒绝都写）"""
+    os.makedirs('tmp', exist_ok=True)
+    rec['ts'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    with io.open(AUDIT, 'a', encoding='utf-8') as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+
+
+def refresh_regions():
+    """刷新南/北方片区数据（周报 PDF 解析），返回 weeks 列表或 None"""
+    try:
+        subprocess.run([sys.executable, 'scripts/flu_regions.py', '--weeks', '20'],
+                       timeout=900, check=True, stdout=subprocess.DEVNULL)
+        j = json.load(io.open('tmp/flu_regions.json', encoding='utf-8'))
+        return j.get('weeks') or None
+    except Exception as e:
+        print('片区数据刷新失败（保留原有）：%s' % e)
+        return None
+
+
 def main():
     html_path = '全国哨点医院流感与新冠阳性率监测看板.html'
     use_pdf = False
+    no_regions = False
     args = sys.argv[1:]
     for i, a in enumerate(args):
         if a == '--pdf':
             use_pdf = True
+        elif a == '--no-regions':
+            no_regions = True
         elif a == '--html' and i + 1 < len(args):
             html_path = args[i + 1]
 
@@ -144,11 +176,50 @@ def main():
     print('官网最新一期：%d年第%d周（%s）%s' % (y, w, date, url))
     P = parse_page(url)
     if '流感病毒' not in P['table']:
+        audit({'status': 'reject', 'week': '%dW%02d' % (y, w), 'url': url, 'reason': '表1解析失败'})
         raise SystemExit('表1解析失败，官网结构可能已改，请人工核对：' + url)
 
     flu = P['table']['流感病毒']['out']
     ncov = P['table'].get('新型冠状病毒', {}).get('out')
     sari = P['table']['流感病毒']['in']
+
+    # ---------- 数据洁净校验：写库前拦截，不合格不落盘 ----------
+    warns = []
+    checks = {'pathogens_n': len(P['table']), 'ili': P['ili'], 'flu': flu, 'ncov': ncov}
+    if len(P['table']) < 11:
+        audit({'status': 'reject', 'week': '%dW%02d' % (y, w), 'url': url,
+               'reason': '病原体表只解析到 %d 行' % len(P['table'])})
+        raise SystemExit('表1只解析到 %d 类病原体（应为 11），中止写入' % len(P['table']))
+    if not (0 < (flu or 0) <= 100):
+        audit({'status': 'reject', 'week': '%dW%02d' % (y, w), 'url': url, 'reason': 'flu 越界 %s' % flu})
+        raise SystemExit('流感阳性率 %s 越界，中止写入' % flu)
+    if ncov is not None and not (0 <= ncov <= 100):
+        audit({'status': 'reject', 'week': '%dW%02d' % (y, w), 'url': url, 'reason': 'ncov 越界 %s' % ncov})
+        raise SystemExit('新冠阳性率 %s 越界，中止写入' % ncov)
+    if P['ili'] is not None and not (0 < P['ili'] <= 30):
+        audit({'status': 'reject', 'week': '%dW%02d' % (y, w), 'url': url, 'reason': 'ILI 越界 %s' % P['ili']})
+        raise SystemExit('ILI%% %s 越界，中止写入' % P['ili'])
+
+    prevrows = [x for x in D['weekly'] if (x['y'], x['w']) < (y, w)]
+    prev_flu = prevrows[-1]['flu'] if prevrows else None
+    if prev_flu is not None:
+        calc = round(flu - prev_flu, 1)
+        rep = P['table']['流感病毒']['out_d']
+        checks['d_flu_calc'] = calc
+        checks['d_flu_reported'] = rep
+        if abs(calc - rep) > 0.35:
+            warns.append('流感环比不一致：官网标注 %+.1fpp，按两期原文算 %+.1fpp（疑上期订正）' % (rep, calc))
+        if abs(calc) > 20:
+            audit({'status': 'reject', 'week': '%dW%02d' % (y, w), 'url': url,
+                   'reason': '环比跳变 %+.1fpp' % calc, 'checks': checks})
+            raise SystemExit('流感环比 %+.1fpp 超 20pp 阈值，疑似解析错误，中止写入' % calc)
+        if P['ili'] is not None and prevrows[-1].get('ili') is not None:
+            d_ili = round(P['ili'] - prevrows[-1]['ili'], 1)
+            checks['d_ili'] = d_ili
+            if abs(d_ili) > 4:
+                warns.append('ILI%% 环比 %+.1fpp 偏大，请核对原文' % d_ili)
+    for wtxt in warns:
+        print('[!] ' + wtxt)
 
     wk = [x for x in D['weekly'] if x['y'] == y and x['w'] == w]
     item = {'y': y, 'w': w, 'label': '%dW%02d' % (y, w), 'flu': flu,
@@ -173,6 +244,29 @@ def main():
     D['facts']['sari_prev'] = round(sari - P['table']['流感病毒']['in_d'], 1)
     D['facts']['sari_flu'] = sari
 
+    if not no_regions:
+        rw = refresh_regions()
+        if rw:
+            D['regions'] = {
+                'note': '南方/北方为国家流感中心周报的唯二片区口径，无省级、无城市级；ILI% 与上方全国 ILI% 同口径可比；阳性率来自周报表1（网络实验室全部流感样病例标本，含住院），与上方全国门急诊阳性率口径不同，不可直接比较。',
+                'weeks': rw,
+            }
+            hit = [x for x in rw if x['y'] == y and x['w'] == w]
+            if hit:
+                r = hit[0]
+                if r.get('tested') and r['tested'][2] != D['facts'].get('tested'):
+                    warns.append('片区检测数合计 %d 与哨点页 %s 不一致' % (r['tested'][2], D['facts'].get('tested')))
+                if r.get('pos') and r.get('pos_rate'):
+                    calc_p = round(r['pos'][2] * 100.0 / r['tested'][2], 1) if r.get('tested') else None
+                    if calc_p is not None and abs(calc_p - r['pos_rate'][2]) > 0.2:
+                        warns.append('片区阳性率算不平：%d/%d=%s%% vs 原文 %s%%' %
+                                     (r['pos'][2], r['tested'][2], calc_p, r['pos_rate'][2]))
+                print('片区已同步：南 ILI %s%%（前周 %s%%）｜北 ILI %s%%（前周 %s%%）｜阳性率 南 %s%% / 北 %s%%' %
+                      (r.get('south_ili'), r.get('south_ili_prev'), r.get('north_ili'),
+                       r.get('north_ili_prev'), (r.get('pos_rate') or [None])[0], (r.get('pos_rate') or [None, None])[1]))
+            else:
+                warns.append('片区数据未覆盖本周 %dW%02d' % (y, w))
+
     if use_pdf:
         try:
             f = pdf_facts()
@@ -196,7 +290,12 @@ def main():
     # 同步到页面同目录的 data.json（部署时前端直接读这个）
     out_dir = os.path.dirname(os.path.abspath(html_path))
     io.open(os.path.join(out_dir, 'data.json'), 'w', encoding='utf-8').write(json.dumps(D, ensure_ascii=False, indent=1))
+    audit({'status': 'ok', 'week': '%dW%02d' % (y, w), 'url': url, 'checks': checks,
+           'warnings': warns, 'weekly_n': len(D['weekly']),
+           'regions_n': len(D.get('regions', {}).get('weeks', [])), 'html': html_path})
     print('已更新 %s（%d 周）｜备份 tmp/flu_data.json' % (html_path, len(D['weekly'])))
+    if warns:
+        print('[!] 本次有 %d 条提示，见 tmp/flu_audit.jsonl' % len(warns))
 
 
 if __name__ == '__main__':
