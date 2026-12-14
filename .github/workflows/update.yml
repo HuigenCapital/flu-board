@@ -19,6 +19,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: 安装 PDF 解析依赖
+        run: pip install pymupdf
+
       - name: 抓取中疾控最新一期并更新数据
         run: python scripts/flu_update.py --html index.html
 
