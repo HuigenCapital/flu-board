@@ -279,8 +279,35 @@ def main():
         except Exception as e:
             print('PDF 同步失败（保留原值）：%s' % e)
 
+    # ---------- 注释/页脚文字里的“最新周”同步（原来写死在模板里，每周会变陈） ----------
+    fk, lk = D['weekly'][0], D['weekly'][-1]
+    notes = []
+    for nt in D['meta'].get('note', []):
+        nt = re.sub(r'（\d{4}W\d+—\d{4}W\d+，共\d+周）',
+                    '（%dW%02d—%dW%02d，共%d周）' % (fk['y'], fk['w'], lk['y'], lk['w'], len(D['weekly'])), nt)
+        if '官网表1标注流感' in nt:
+            nt = ('个别周次：官网表1标注的环比与两期原文相减不一致（例：第49周标注+6.6pp、按两期原文算+7.1pp），'
+                  '差异疑为上期数据订正，本看板保留官网原始值并在图中直接体现。')
+        if '周区间写' in nt:
+            nt = ('哨点监测页面与《流感监测周报》的周起止日常差 1 天（如 W49：11-29~12-06 vs 11-30~12-06），'
+                  '口径差异按哨点页标注。')
+        notes.append(nt)
+    D['meta']['note'] = notes
+
     new_js = 'const %s = ' % VARNAME + json.dumps(D, ensure_ascii=False, separators=(',', ':')) + ';\n</script>'
     H2 = H[:m.start()] + new_js + H[m.end():]
+    H2 = re.sub(r'（\d{4}年第\d+周—\d{4}年第\d+周，逐周报告）',
+                '（%d年第%d周—%d年第%d周，逐周报告）' % (fk['y'], fk['w'], lk['y'], lk['w']), H2)
+
+    def _wkrep(mm):
+        period, total, dt = int(mm.group(1)), int(mm.group(2)), mm.group(3)
+        return '《流感监测周报》第%d期（第%d期，%s）' % (
+            lk['w'], lk['w'] + (total - period), D['meta']['latest'].get('publish') or dt)
+
+    H2 = re.sub(r'《流感监测周报》第(\d+)期（第(\d+)期，(\d{4}-\d{2}-\d{2})）', _wkrep, H2)
+    H2 = re.sub(r'《流感监测周报》第(\d+)期\(第(\d+)期\)',
+                lambda mm: '《流感监测周报》第%d期(第%d期)' % (lk['w'], lk['w'] + (int(mm.group(2)) - int(mm.group(1)))),
+                H2)
     # 覆盖式更新同一个文件（不生成新版本文件），另存一份备份到 tmp/flu_backup/
     os.makedirs('tmp/flu_backup', exist_ok=True)
     bak = 'tmp/flu_backup/' + os.path.basename(html_path).replace('.html', '') + '_' + time.strftime('%Y%m%d_%H%M') + '.html'
