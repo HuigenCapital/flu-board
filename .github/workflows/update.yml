@@ -2,8 +2,7 @@ name: update-flu-board
 
 on:
   schedule:
-    - cron: '30 15 * * 4'      # 周四 23:30 北京时间（UTC 15:30，纪要之后）
-    - cron: '30 1 * * 5'       # 周五 09:30 补跑一次，官网发晚了也没关系
+    - cron: '30 15 * * 4'      # 周四 23:30 北京时间（UTC 15:30，纪要之后）；周五补跑已按 Elliot 要求取消（2026-12-17），周四没出数据由 Elliot 起床后喊人手动更新
   workflow_dispatch:            # 也可手动触发
 
 permissions:
